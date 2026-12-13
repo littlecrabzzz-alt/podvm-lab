@@ -2,7 +2,9 @@
 
 Run two real containers on port 8080 inside one unprivileged Linux container. A disposable QEMU guest runs Docker. The optional integration test uses the upstream OpenSandbox server, execd and Python SDK.
 
-在一个普通 Linux 容器里验证多个 Sandbox。每个实例运行原有镜像，拥有自己的网络命名空间、进程和文件系统。支持 Linux AMD64、ARM64 及对应架构的 Docker Desktop。适合可信的集成测试。
+在一个普通 Linux 容器里验证多个 Sandbox。每个实例运行原有镜像，拥有自己的网络命名空间、进程和文件系统。可构建 Linux AMD64 和 ARM64 镜像，适合可信的集成测试。
+
+**试验版本，建议先在 AMD64 上跑。** 本地 ARM64 Docker Desktop 已通过基础自检和 OpenSandbox 示例。GitHub 托管的 ARM64 环境曾多次出现访客 Docker 启动实例超时，详见 [验证记录和限制](docs/troubleshooting.md)。不要据此承诺部署环境的延迟或可用性。
 
 ```text
 Pod / non-root runner

@@ -1,5 +1,15 @@
 # 试跑结果怎么判读
 
+## v0.1.0 验证记录
+
+| 环境 | 已观察到的结果 |
+| --- | --- |
+| Linux AMD64，GitHub 托管机器 | [双实例自检通过](https://github.com/littlecrabzzz-alt/podvm-lab/actions/runs/49126290744/job/151118699536)，该次自检约 24 秒。不同轮次耗时浮动明显 |
+| ARM64，Docker Desktop | 基础自检、双版本 Python 服务和 OpenSandbox 1.2.0 示例均通过。预先缓存镜像的 SDK 示例仍需导入镜像，单次约 3 分 22 秒 |
+| Linux ARM64，GitHub 托管机器 | [已复现超时](https://github.com/littlecrabzzz-alt/podvm-lab/actions/runs/49126290744/job/151118699236)。Docker 已能响应，第一条 run 成功，第二条超过 240 秒。尚未确定根因 |
+
+这些是功能实验，测试镜像来自公开仓库或本地最小示例。没有验证任何特定业务镜像、集群准入策略或实际 Kubernetes 运行环境。请先用相同条件重复自检，再测真实工作负载。
+
 建议按顺序记录阶段、返回码、JSON、CPU 和内存上限、架构与实际耗时。请把镜像名、地址、路径、业务数据和凭据留在内部。
 
 | 失败位置 | 优先检查 |

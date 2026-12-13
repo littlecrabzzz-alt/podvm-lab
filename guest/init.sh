@@ -30,12 +30,16 @@ if grep -qw podvm_trace /proc/cmdline; then
     # The smoke test contains only the public fixtures. Emit counters, never
     # process arguments, image metadata, credentials, or Docker log payloads.
     (
-        while sleep 15; do
-            read -r uptime _ </proc/uptime
-            read -r load _ _ tasks _ </proc/loadavg
-            read -r entropy </proc/sys/kernel/random/entropy_avail
+        while :; do
+            # BusyBox read consumes some proc sysctls one byte at a time.
+            # A short read must never kill the diagnostic loop.
+            uptime=$(cut -d' ' -f1 /proc/uptime || echo unknown)
+            load=$(cut -d' ' -f1 /proc/loadavg || echo unknown)
+            tasks=$(cut -d' ' -f4 /proc/loadavg || echo unknown)
+            entropy=$(cat /proc/sys/kernel/random/entropy_avail 2>/dev/null || echo unknown)
             count=$(ls -d /var/lib/docker/containers/*/ 2>/dev/null | wc -l)
             echo "podvm: guest uptime=$uptime load=$load tasks=$tasks entropy=$entropy containers=$count"
+            sleep 15
         done
     ) &
 fi
