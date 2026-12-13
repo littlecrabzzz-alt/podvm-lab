@@ -17,7 +17,7 @@ mkdir -p /dev/pts /dev/shm /sys/fs/cgroup /var/lib/docker
 mount -t devpts devpts /dev/pts 2>/dev/null || :
 mount -t tmpfs tmpfs /dev/shm
 mount -t cgroup2 none /sys/fs/cgroup
-for m in virtio_net overlay bridge veth br_netfilter nf_nat nft_chain_nat nft_compat iptable_nat xt_MASQUERADE; do
+for m in virtio_rng virtio_net overlay bridge veth br_netfilter nf_nat nft_chain_nat nft_compat iptable_nat xt_MASQUERADE; do
     modprobe "$m" 2>/dev/null || :
 done
 ip link set lo up
@@ -26,6 +26,19 @@ ip addr add 10.0.2.15/24 dev eth0
 ip route add default via 10.0.2.2
 echo 1 >/proc/sys/net/ipv4/ip_forward
 echo 'nameserver 10.0.2.3' >/etc/resolv.conf
+if grep -qw podvm_trace /proc/cmdline; then
+    # The smoke test contains only the public fixtures. Emit counters, never
+    # process arguments, image metadata, credentials, or Docker log payloads.
+    (
+        while sleep 15; do
+            read -r uptime _ </proc/uptime
+            read -r load _ _ tasks _ </proc/loadavg
+            read -r entropy </proc/sys/kernel/random/entropy_avail
+            count=$(ls -d /var/lib/docker/containers/*/ 2>/dev/null | wc -l)
+            echo "podvm: guest uptime=$uptime load=$load tasks=$tasks entropy=$entropy containers=$count"
+        done
+    ) &
+fi
 echo 'podvm: starting guest Docker'
 dockerd --log-level warn --storage-driver overlay2 --feature containerd-snapshotter=false \
     --exec-opt native.cgroupdriver=cgroupfs >/run/docker.log 2>&1 &

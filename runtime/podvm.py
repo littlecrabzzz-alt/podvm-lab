@@ -121,17 +121,21 @@ def doctor(ports, memory):
     return result
 
 
-def qemu_command(arch, memory, cpus, ports):
+def qemu_command(arch, memory, cpus, ports, trace=False):
     machine, console = {"aarch64": ("virt", "ttyAMA0"), "x86_64": ("q35", "ttyS0")}[arch]
+    cpu = "cortex-a72" if arch == "aarch64" else "max"
     network = f"user,id=lan,hostfwd=unix:{SOCK}-:2376"
     network += "".join(f",hostfwd=tcp:127.0.0.1:{p}-:{p}" for p in ports)
     return [
-        f"qemu-system-{arch}", "-machine", f"{machine},accel=tcg", "-cpu", "max",
+        f"qemu-system-{arch}", "-machine", f"{machine},accel=tcg", "-cpu", cpu,
         "-smp", str(cpus), "-m", f"{memory}M", "-nodefaults", "-display", "none",
         "-monitor", "none", "-serial", "stdio", "-no-reboot",
         "-kernel", str(ASSETS / "kernel"), "-initrd", str(ASSETS / "initrd"),
         "-append", f"console={console} root=/dev/vda rootfstype=ext4 rw "
-                   "modules=virtio_blk,virtio_pci,ext4 init=/init quiet panic=1",
+                   "modules=virtio_blk,virtio_pci,ext4 init=/init quiet panic=1"
+                   + (" podvm_trace" if trace else ""),
+        "-object", "rng-random,id=random0,filename=/dev/urandom",
+        "-device", "virtio-rng-pci,rng=random0",
         "-drive", f"file={HOME}/overlay.qcow2,format=qcow2,if=none,id=hd0",
         "-device", "virtio-blk-pci,drive=hd0",
         "-device", "virtio-net-pci,netdev=lan,romfile=", "-netdev", network,
@@ -165,7 +169,8 @@ def machine(args, settings, ports):
         SOCK.unlink(missing_ok=True)
         run(["qemu-img", "create", "-f", "qcow2", "-F", "qcow2", "-b",
              str(ASSETS / "guest.qcow2"), str(overlay)], detail=True)
-        cmd = qemu_command(settings["guest"], args.memory, args.cpus, ports)
+        cmd = qemu_command(settings["guest"], args.memory, args.cpus, ports,
+                           trace=args.mode == "smoke")
         vm = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=sys.stderr, stderr=sys.stderr)
         try:
             deadline = time.monotonic() + args.timeout

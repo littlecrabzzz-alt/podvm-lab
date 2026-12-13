@@ -22,6 +22,8 @@
 
 默认 --timeout 240 分别作用于访客引导、各项容器命令和 HTTP 就绪轮询。导入归档另计。若控制台提示 docker run exceeded，可结合各阶段耗时判断是否需要增加预算。受限 CPU 场景也可试 --cpus 1。
 
+smoke 每隔约 15 秒输出一次访客 uptime、负载、任务数、可用熵和容器目录数量。如果宿主机已等待很久而访客运行时间几乎没有变化，请先检查软件模拟和 CPU 配额。若时间正常推进但容器数没有变化，请优先检查 Docker 控制链路。这些信号只提供排查方向。ARM64 使用 Cortex-A72 指令集基线，请确认应用二进制适配。
+
 ```bash
 ./lab build --build-arg DISK_MIB=16384
 LAB_MEMORY=8g LAB_TMP=4g LAB_CPUS=4 ./lab up --memory 3072 --cpus 3 --timeout 240
