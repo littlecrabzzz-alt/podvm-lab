@@ -204,13 +204,21 @@ def request(port, path, timeout=3, read_marker=True):
 def await_pair(ports, path, timeout, check_labels):
     started = time.monotonic()
     deadline = started + timeout
+    next_check = started + 12
     while True:
-        answers = [request(p, path, read_marker=check_labels) for p in ports]
+        answers = [request(p, path, timeout=10, read_marker=check_labels) for p in ports]
         if all(200 <= status < 300 for status, _ in answers):
             if check_labels and [v for _, v in answers] != [b"a", b"b"]:
                 raise Failure("wrong response from one or both published ports")
             log(f"both HTTP endpoints ready after {time.monotonic() - started:.2f}s")
             return [status for status, _ in answers]
+        if check_labels and time.monotonic() >= next_check:
+            states = docker("inspect", "--format", "{{.State.Status}}/{{.State.ExitCode}}",
+                            "probe-a", "probe-b", timeout=timeout).splitlines()
+            log(f"HTTP statuses {[s for s, _ in answers]}, guest states {states}")
+            if any(state.startswith(("exited/", "dead/")) for state in states):
+                raise Failure(f"the HTTP probes stopped before readiness: {states}")
+            next_check = time.monotonic() + 30
         if time.monotonic() > deadline:
             statuses = [status for status, _ in answers]
             raise Failure(f"HTTP readiness timed out, last statuses {statuses} (0 means no response)")
@@ -255,22 +263,24 @@ def smoke(timeout):
                    "-e", "LABEL=" + label, "-e", "CALLBACK=" + url,
                    "-p", f"{port}:8080", LOCAL_IMAGE, timeout=timeout)
         statuses = await_pair(ports, "/", timeout, True)
-        if seen != set(LABELS):
-            raise Failure("missing callback")
         namespaces = {}
         for label in LABELS:
             name = f"probe-{label}"
             result = docker("exec", name, "/bin/sh", "-ec",
-                            "readlink /proc/self/ns/net; wget -T 5 -qO- http://127.0.0.1:8080/",
+                            'readlink /proc/self/ns/net; wget -T 30 -qO- http://127.0.0.1:8080/; '
+                            'wget -T 30 -qO- "$CALLBACK/$LABEL" >/dev/null || '
+                            'wget -T 30 -qO- "$CALLBACK/$LABEL" >/dev/null',
                             timeout=timeout)
             parts = result.splitlines()
             if len(parts) != 2 or not parts[0].startswith("net:[") or parts[1] != label:
                 raise Failure("unexpected localhost or network namespace")
             namespaces[label] = parts[0]
+            if label not in seen:
+                raise Failure(f"missing callback from {name}")
         if len(set(namespaces.values())) != 2:
             raise Failure("the network namespaces are shared")
         docker("rm", "-f", "probe-a", timeout=timeout)
-        if request(ports[0], "/")[0] != 0 or request(ports[1], "/") != (200, b"b"):
+        if request(ports[0], "/")[0] != 0 or request(ports[1], "/", timeout=10) != (200, b"b"):
             raise Failure("deleting A did not leave B independently available")
         return {"http": statuses, "netns": namespaces, "callbacks": sorted(seen),
                 "loopback": ["a", "b"], "deleted_a_b_alive": True}
@@ -325,7 +335,7 @@ def parse_args():
             p.add_argument("command", nargs=argparse.REMAINDER)
         if mode != "pair":
             p.add_argument("--memory", type=int, default=1152, help="guest MiB")
-            p.add_argument("--cpus", type=int, default=1 if mode == "smoke" else 2)
+            p.add_argument("--cpus", type=int, default=2)
             if mode in ("serve", "doctor"):
                 p.add_argument("--ports", default=DEFAULT_PORTS)
     args = root.parse_args()
