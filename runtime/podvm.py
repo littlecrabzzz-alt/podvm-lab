@@ -65,8 +65,13 @@ def run(args, timeout=90, detail=False):
     return proc.stdout.strip()
 
 
-def docker(*args, timeout=90):
-    return run(["docker", *args], timeout=timeout)
+def docker(*args, timeout):
+    # Never log arguments. They can contain user commands, image names or test env.
+    started = time.monotonic()
+    try:
+        return run(["docker", *args], timeout=timeout)
+    finally:
+        log(f"guest docker {args[0]} took {time.monotonic() - started:.2f}s")
 
 
 def port_check(ports):
@@ -197,12 +202,14 @@ def request(port, path, timeout=3, read_marker=True):
 
 
 def await_pair(ports, path, timeout, check_labels):
-    deadline = time.monotonic() + timeout
+    started = time.monotonic()
+    deadline = started + timeout
     while True:
         answers = [request(p, path, read_marker=check_labels) for p in ports]
         if all(200 <= status < 300 for status, _ in answers):
             if check_labels and [v for _, v in answers] != [b"a", b"b"]:
                 raise Failure("wrong response from one or both published ports")
+            log(f"both HTTP endpoints ready after {time.monotonic() - started:.2f}s")
             return [status for status, _ in answers]
         if time.monotonic() > deadline:
             statuses = [status for status, _ in answers]
@@ -246,7 +253,7 @@ def smoke(timeout):
         for label, port in zip(LABELS, ports):
             docker("run", "-d", "--pull=never", "--name", f"probe-{label}",
                    "-e", "LABEL=" + label, "-e", "CALLBACK=" + url,
-                   "-p", f"{port}:8080", LOCAL_IMAGE)
+                   "-p", f"{port}:8080", LOCAL_IMAGE, timeout=timeout)
         statuses = await_pair(ports, "/", timeout, True)
         if seen != set(LABELS):
             raise Failure("missing callback")
@@ -254,14 +261,15 @@ def smoke(timeout):
         for label in LABELS:
             name = f"probe-{label}"
             result = docker("exec", name, "/bin/sh", "-ec",
-                            "readlink /proc/self/ns/net; wget -T 5 -qO- http://127.0.0.1:8080/")
+                            "readlink /proc/self/ns/net; wget -T 5 -qO- http://127.0.0.1:8080/",
+                            timeout=timeout)
             parts = result.splitlines()
             if len(parts) != 2 or not parts[0].startswith("net:[") or parts[1] != label:
                 raise Failure("unexpected localhost or network namespace")
             namespaces[label] = parts[0]
         if len(set(namespaces.values())) != 2:
             raise Failure("the network namespaces are shared")
-        docker("rm", "-f", "probe-a")
+        docker("rm", "-f", "probe-a", timeout=timeout)
         if request(ports[0], "/")[0] != 0 or request(ports[1], "/") != (200, b"b"):
             raise Failure("deleting A did not leave B independently available")
         return {"http": statuses, "netns": namespaces, "callbacks": sorted(seen),
@@ -291,7 +299,7 @@ def pair(args):
                 "published": ports, "keep": args.keep}
     finally:
         if ids and not args.keep:
-            docker("rm", "-f", *ids)
+            docker("rm", "-f", *ids, timeout=args.timeout)
 
 
 def parse_args():
@@ -299,7 +307,8 @@ def parse_args():
     modes = root.add_subparsers(dest="mode", required=True)
     for mode in ("smoke", "doctor", "serve", "pair", "verify"):
         p = modes.add_parser(mode)
-        p.add_argument("--timeout", type=int, default=120)
+        p.add_argument("--timeout", type=int, default=240,
+                       help="seconds per guest boot, Docker operation or readiness check")
         if mode in ("serve", "verify"):
             p.add_argument("--archive", action="append", default=[], required=mode == "verify",
                            help="load a docker save tar from the runner into guest Docker")
@@ -316,7 +325,7 @@ def parse_args():
             p.add_argument("command", nargs=argparse.REMAINDER)
         if mode != "pair":
             p.add_argument("--memory", type=int, default=1152, help="guest MiB")
-            p.add_argument("--cpus", type=int, default=2)
+            p.add_argument("--cpus", type=int, default=1 if mode == "smoke" else 2)
             if mode in ("serve", "doctor"):
                 p.add_argument("--ports", default=DEFAULT_PORTS)
     args = root.parse_args()
@@ -347,6 +356,7 @@ def main():
             ports = parse_ports(getattr(args, "ports", DEFAULT_PORTS))
             checks = ports + ([CALLBACK] if args.mode == "smoke" else [])
             settings = doctor(checks, args.memory)
+            settings["vcpus"] = args.cpus
             report["environment"] = settings
             if args.mode != "doctor":
                 with machine(args, settings, ports) as vm:

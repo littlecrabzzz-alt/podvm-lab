@@ -42,7 +42,7 @@ class PairTests(unittest.TestCase):
         result = podvm.pair(self.args)
         self.assertEqual(docker.call_args_list[0].args[-1], "sample:v2")
         self.assertEqual(docker.call_args_list[1].args[-1], "sample:v1")
-        docker.assert_called_with("rm", "-f", "first-id", "second-id")
+        docker.assert_called_with("rm", "-f", "first-id", "second-id", timeout=10)
         self.assertEqual(result["http"], [200, 204])
 
     @patch.object(podvm, "docker")
@@ -50,7 +50,7 @@ class PairTests(unittest.TestCase):
         docker.side_effect = ["owned-id", podvm.Failure("name collision"), ""]
         with self.assertRaises(podvm.Failure):
             podvm.pair(self.args)
-        docker.assert_called_with("rm", "-f", "owned-id")
+        docker.assert_called_with("rm", "-f", "owned-id", timeout=10)
 
     @patch.object(podvm, "docker")
     def test_invalid_image_never_runs(self, docker):
@@ -72,6 +72,27 @@ class PairTests(unittest.TestCase):
             self.assertFalse(seen)
             self.assertEqual(get(prefix + "/b")[0], 200)
             self.assertEqual(seen, {"b"})
+
+    @patch.object(podvm, "request", side_effect=[(0, b""), (200, b"b")])
+    @patch.object(podvm, "await_pair", return_value=[200, 200])
+    @patch.object(podvm, "docker")
+    def test_smoke_forwards_timeout_to_every_guest_operation(self, docker, check, request):
+        def simulate(*args, timeout):
+            self.assertEqual(timeout, 247)
+            if args[0] == "run":
+                url = next(arg for arg in args if arg.startswith("CALLBACK="))
+                path = "/" + url.split("/")[-1] + "/" + args[4][-1]
+                conn = podvm.http.client.HTTPConnection("127.0.0.1", podvm.CALLBACK)
+                conn.request("GET", path)
+                self.assertEqual(conn.getresponse().status, 200)
+                conn.close()
+            if args[0] == "exec":
+                label = args[1][-1]
+                return f"net:[{ord(label)}]\n{label}"
+            return ""
+        docker.side_effect = simulate
+        self.assertTrue(podvm.smoke(247)["deleted_a_b_alive"])
+        self.assertEqual(docker.call_count, 5)
 
 
 if __name__ == "__main__":

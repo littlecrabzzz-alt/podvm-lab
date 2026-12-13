@@ -34,15 +34,15 @@ case "$cmd" in
     ;;
   up)
     id=$(docker run "${restrictions[@]}" -d --name "$name" --label io.podvm.lab=runner "$image" serve "$@")
-    for ((n=0; n<180; n++)); do
+    # The runner enforces the configured guest boot deadline and exits on failure.
+    while docker container inspect "$id" >/dev/null 2>&1; do
       if docker exec "$id" docker version --format '{{.Server.Version}}' >/dev/null 2>&1; then
         echo "$name ready"
         exit 0
       fi
-      docker container inspect "$id" >/dev/null 2>&1 || { echo 'Boot failed. Run ./lab smoke for foreground logs.' >&2; exit 1; }
       sleep 1
     done
-    echo "Startup timed out. See docker logs $name and run ./lab down to clean up." >&2
+    echo "Runner exited during startup. Run ./lab smoke for foreground logs." >&2
     exit 1
     ;;
   load)
