@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Local launcher. Only acts on a container explicitly created by this launcher.
+set -euo pipefail
+cd "$(dirname "$0")"
+image=${LAB_IMAGE:-podvm-lab:local}
+name=${LAB_NAME:-podvm-lab}
+arch=${LAB_ARCH:-$(docker version --format '{{.Server.Arch}}')}
+case "$arch" in arm64|amd64) ;; *) echo 'LAB_ARCH must be amd64 or arm64' >&2; exit 2;; esac
+platform=linux/$arch
+restrictions=(--platform "$platform" --pull=never --rm --user 65534:65534 --read-only
+  --tmpfs "/tmp:rw,nodev,nosuid,noexec,size=${LAB_TMP:-2g},mode=1777"
+  --network "${LAB_NETWORK:-none}" --security-opt no-new-privileges
+  --cap-drop ALL --memory "${LAB_MEMORY:-4g}" --cpus "${LAB_CPUS:-2}" --pids-limit 128)
+owned_lab_id() {
+  local id
+  id=$(docker inspect --type container --format '{{if eq (index .Config.Labels "io.podvm.lab") "runner"}}{{.Id}}{{end}}' "$name")
+  if [[ -z "$id" ]]; then echo "Not a PodVM Lab container: $name" >&2; return 1; fi
+  printf '%s' "$id"
+}
+
+cmd=${1:-help}
+if (( $# )); then shift; fi
+case "$cmd" in
+  opensandbox) exec bash examples/opensandbox/run.sh "$@" ;;
+  build) docker build --platform "$platform" -t "$image" "$@" . ;;
+  doctor|smoke) docker run "${restrictions[@]}" "$image" "$cmd" "$@" ;;
+  verify)
+    if (( $# < 2 )); then echo 'Usage: ./lab verify FILE.tar --image REF [options]' >&2; exit 2; fi
+    path=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+    test -f "$path" || { echo 'Provide a docker save archive' >&2; exit 2; }
+    shift
+    docker run "${restrictions[@]}" --mount "type=bind,src=$path,dst=/images.tar,readonly" \
+      "$image" verify --archive /images.tar "$@"
+    ;;
+  up)
+    id=$(docker run "${restrictions[@]}" -d --name "$name" --label io.podvm.lab=runner "$image" serve "$@")
+    for ((n=0; n<180; n++)); do
+      if docker exec "$id" docker version --format '{{.Server.Version}}' >/dev/null 2>&1; then
+        echo "$name ready"
+        exit 0
+      fi
+      docker container inspect "$id" >/dev/null 2>&1 || { echo 'Boot failed. Run ./lab smoke for foreground logs.' >&2; exit 1; }
+      sleep 1
+    done
+    echo "Startup timed out. See docker logs $name and run ./lab down to clean up." >&2
+    exit 1
+    ;;
+  load)
+    (( $# > 0 )) || { echo 'Usage: ./lab load REF [REF...]' >&2; exit 2; }
+    id=$(owned_lab_id)
+    docker image save --platform "$platform" "$@" | docker exec -i "$id" docker load -q
+    ;;
+  docker|pair|exec|down)
+    id=$(owned_lab_id)
+    case "$cmd" in
+      docker) docker exec -i "$id" docker "$@" ;;
+      pair) docker exec "$id" podvm pair "$@" ;;
+      exec) docker exec -i "$id" "$@" ;;
+      down) docker stop -t 10 "$id" >/dev/null ;;
+    esac
+    ;;
+  *) echo 'Usage: ./lab build | doctor | smoke | verify FILE.tar --image REF | up | load REF | pair --image REF | docker ... | exec ... | down | opensandbox [--keep]'
+     [[ "$cmd" = help || "$cmd" = --help ]] || exit 2 ;;
+esac

@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+.env
+.env.*
+*.pem
+*.key
+*.tar
+*.tar.gz
+*.tgz
+*.zip
+*.qcow2
+*.raw
+*.log
+.DS_Store
+/dist/
+/local/
+/reports/

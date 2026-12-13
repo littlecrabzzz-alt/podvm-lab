@@ -1,0 +1,43 @@
+#!/bin/sh
+# PID 1 in the emulated Linux machine. These mounts never take place in the Pod.
+set -eu
+export PATH=/sbin:/bin:/usr/sbin:/usr/bin HOME=/root
+shutdown_guest() {
+    trap - EXIT
+    echo "podvm: guest shutting down"
+    if [ -f /run/docker.log ]; then tail -12 /run/docker.log; fi
+    sync
+    poweroff -f
+    sleep 30
+}
+trap shutdown_guest EXIT
+mount -o remount,rw /dev/vda /
+mount -t tmpfs tmpfs /run
+mkdir -p /dev/pts /dev/shm /sys/fs/cgroup /var/lib/docker
+mount -t devpts devpts /dev/pts 2>/dev/null || :
+mount -t tmpfs tmpfs /dev/shm
+mount -t cgroup2 none /sys/fs/cgroup
+for m in virtio_net overlay bridge veth br_netfilter nf_nat nft_chain_nat nft_compat iptable_nat xt_MASQUERADE; do
+    modprobe "$m" 2>/dev/null || :
+done
+ip link set lo up
+ip link set eth0 up
+ip addr add 10.0.2.15/24 dev eth0
+ip route add default via 10.0.2.2
+echo 1 >/proc/sys/net/ipv4/ip_forward
+echo 'nameserver 10.0.2.3' >/etc/resolv.conf
+echo 'podvm: starting guest Docker'
+dockerd --log-level warn --storage-driver overlay2 --feature containerd-snapshotter=false \
+    --exec-opt native.cgroupdriver=cgroupfs >/run/docker.log 2>&1 &
+daemon=$!
+for i in $(seq 1 60); do
+    kill -0 "$daemon"
+    if [ -S /var/run/docker.sock ] && docker info >/dev/null 2>&1; then break; fi
+    sleep 1
+done
+docker import -c 'ENTRYPOINT ["/bin/sh","/probe.sh"]' /probe.tar podvm-probe:local >/dev/null
+# Only the QEMU edge interface can deliver control traffic. The host end is a
+# private Unix socket. The Docker bridge must never reach this guest-only relay.
+echo 'podvm: starting control relay'
+# Docker exec half-closes stdin before the command returns. Allow time for output.
+exec socat -t 300 TCP4-LISTEN:2376,bind=10.0.2.15,so-bindtodevice=eth0,range=10.0.2.2/32,reuseaddr,fork UNIX-CONNECT:/var/run/docker.sock
